@@ -11,7 +11,8 @@ GitHub Pages: <https://1997sees.github.io/chagokchagok/>
   - **기도수첩** — 감정 블롭 아이콘·빛비춤 한 줄·기도 한 줄을 담은 기록
   - **할일** — 마감일·시간·알림이 있는 봉사 할 일
   - **청구** — 목양비 지출 기록(목양·중고등부·바인하우스 비품 3갈래), 영수증 사진, 월별 청구 상태·메모, 요약 복사·CSV·영수증 포함 HTML 청구서 내보내기
-- 영수증 사진은 첨부해 두면 함께 보관됩니다. 글씨 자동 읽기는 없으니 금액·날짜·사용 내역은 칸에 직접 적어 주세요.
+- 영수증 사진을 넣으면 기기 안에서 날짜·금액(읽히면 상호·결제수단도)을 자동으로 읽어 입력칸에 채워 줍니다. 틀린 값은 그대로 고칠 수 있어요.
+  - 글씨 읽기는 `ocr/` 폴더의 Tesseract.js(`kor+eng`)로 이 기기 브라우저 안에서만 돌고, 사진을 읽기 위해 밖으로 보내지 않습니다. 처음 한 번만 읽기 도구(약 7MB)를 내려받고, 그다음부터는 기기에 캐시해 둡니다.
 
 ## 저장 방식
 - 이 페이지는 정적 웹페이지(GitHub Pages)이고, 기록은 사용자 본인 구글 계정의 비공개 스프레드시트와 드라이브 폴더에
@@ -25,6 +26,7 @@ GitHub Pages: <https://1997sees.github.io/chagokchagok/>
 ## 파일
 ```
 index.html             앱 전체 (HTML/CSS/JS 한 파일)
+ocr/                   영수증 글씨 읽기 도구 (Tesseract.js·한국어/영어 모델, 기기 안 실행)
 manifest.webmanifest   홈 화면 추가용 PWA 매니페스트
 apple-touch-icon.png   180×180 / icon-192.png / icon-512.png / favicon.png
 lily-pencil.png · omoknuni-mochi.png · sounds/   손그림 이미지와 효과음

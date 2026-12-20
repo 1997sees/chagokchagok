@@ -2235,6 +2235,8 @@ textarea.inp{border-radius:17px 19px 16px 18px; line-height:1.6}
 .ocr-box .ocr-chip b{font-family:var(--mono); font-size:12px; font-weight:700; color:var(--ink)}
 .ocr-box .ocr-sub{font-size:11.5px; line-height:1.55; color:var(--muted)}
 .ocr-box.is-fail{border-style:solid; border-color:var(--line); background:var(--card)}
+.ocr-box .ocr-bar{height:5px; border-radius:999px; background:var(--card); border:1px solid var(--line); overflow:hidden}
+.ocr-box .ocr-bar i{display:block; height:100%; width:0; background:var(--accent); border-radius:999px; transition:width .25s ease}
 .ocr-flash{animation:ocrFlash 1.2s ease}
 @keyframes ocrFlash{0%{box-shadow:0 0 0 0 var(--accent-soft-2)} 30%{box-shadow:0 0 0 4px var(--accent-soft-2)} 100%{box-shadow:0 0 0 0 transparent}}
 .copy-box{
@@ -3630,7 +3632,7 @@ body{background-image:none; background-color:var(--paper)}
       <div class="field">
         <label>영수증 사진</label>
         <div class="photos" id="photoGrid"></div>
-        <p class="hint" id="photoHint">사진을 찍거나 앨범에서 골라 주세요. 자동으로 줄여서 저장해요.</p>
+        <p class="hint" id="photoHint">사진을 찍거나 앨범에서 골라 주세요. 날짜·금액은 사진에서 자동으로 읽어요.</p>
         <div class="ocr-box" id="ocrBox" hidden aria-live="polite"></div>
         <input type="file" id="fileInput" accept="image/*" multiple hidden>
       </div>
@@ -5160,7 +5162,7 @@ function handleFile(file){
       draft.photos.push(out);
       renderPhotoGrid();
       renderPhotoHint();
-      if(!ocr.busy && !ocr.done) runReceiptOcr(out);
+      if(!ocr.busy && !ocr.done) runReceiptOcr(out, file);
     }
   }).catch(function(err){
     toast(err.message || '사진을 처리하지 못했어요.');
@@ -5241,11 +5243,15 @@ function renderPhotoHint(){
   var hint = $('#photoHint');
   hint.classList.remove('warn');
   if(count >= 6) hint.textContent = '사진은 최대 6장까지 넣을 수 있어요.';
-  else hint.textContent = '사진을 찍거나 앨범에서 골라 주세요. 자동으로 줄여서 저장해요.';
+  else hint.textContent = '사진을 찍거나 앨범에서 골라 주세요. 날짜·금액은 사진에서 자동으로 읽어요.';
 }
 
-/* --------------------------------------------------------------- 영수증 글씨 읽기 */
-var ocr = { token: 0, busy: false, done: false };
+/* ---------------------------------------------------------------
+   영수증 글씨 읽기 — 기기 안에서 도는 OCR (Tesseract.js, ocr/ 폴더)
+   사진은 OCR을 위해 밖으로 나가지 않고, 날짜·금액·상호(읽히면)·결제수단을
+   찾아 입력칸에 채운 뒤 사용자가 고칠 수 있게 안내한다.
+--------------------------------------------------------------- */
+var ocr = { token: 0, busy: false, done: false, worker: null, loading: null, scriptPromise: null };
 
 function ocrCancel(){
   ocr.token += 1;
@@ -5277,8 +5283,30 @@ function ocrShowBusy(){
   if(!box) return;
   box.hidden = false;
   box.className = 'ocr-box';
-  box.innerHTML = '<div class="ocr-head"><span class="ocr-dot"></span><span>영수증 글씨를 읽는 중…</span></div>' +
-    '<div class="ocr-sub">사진을 밖으로 보내지 않고 이 안에서 읽어요.</div>';
+  box.innerHTML = '<div class="ocr-head"><span class="ocr-dot"></span><span>영수증에서 날짜·금액 읽는 중...</span></div>' +
+    '<div class="ocr-bar" aria-hidden="true"><i id="ocrBar"></i></div>' +
+    '<div class="ocr-sub" id="ocrSub">사진은 이 기기 안에서만 읽어요. 처음 한 번은 읽기 도구를 준비해요.</div>';
+}
+
+function ocrFetchProgress(m){
+  if(!ocr.busy) return;
+  var sub = $('#ocrSub');
+  if(!sub) return;
+  var bar = $('#ocrBar');
+  var st = String(m && m.status || '');
+  var pr = Math.max(0, Math.min(1, Number(m && m.progress) || 0));
+  var msg = '';
+  if(/loading language traineddata/.test(st)){
+    msg = /from cache/.test(st) ? '읽기 도구를 준비하고 있어요...' : '처음 한 번만 읽기 도구를 내려받고 있어요...';
+  } else if(/recognizing text/.test(st)){
+    msg = '영수증 글씨를 읽고 있어요...';
+  } else if(/core|initializ/.test(st)){
+    msg = '읽기 도구를 준비하고 있어요...';
+  } else {
+    return;
+  }
+  sub.textContent = msg + (pr > 0 && pr < 1 ? ' ' + Math.round(pr * 100) + '%' : '');
+  if(bar) bar.style.width = Math.round(pr * 100) + '%';
 }
 
 function ocrShowResult(chips, applied){
@@ -5287,8 +5315,8 @@ function ocrShowResult(chips, applied){
   box.hidden = false;
   if(!chips.length){
     box.className = 'ocr-box is-fail';
-    box.innerHTML = '<div class="ocr-head"><span>영수증에서 금액을 찾지 못했어요</span></div>' +
-      '<div class="ocr-sub">사진이 흐리거나 작으면 읽기 어려워요. 금액과 날짜를 직접 적어 주세요.</div>';
+    box.innerHTML = '<div class="ocr-head"><span>영수증에서 날짜·금액을 찾지 못했어요</span></div>' +
+      '<div class="ocr-sub">사진이 흐리거나 작으면 읽기 어려워요. 날짜와 금액을 직접 적어 주세요.</div>';
     return;
   }
   box.className = 'ocr-box';
@@ -5297,25 +5325,480 @@ function ocrShowResult(chips, applied){
     '<div class="ocr-sub">' + (applied.length ? '칸에 채워 두었어요. 틀린 값이 있으면 고쳐 주세요.' : '') + '</div>';
 }
 
-function ocrShowFail(){
+function ocrShowFail(isEngineError){
   var box = $('#ocrBox');
   if(!box) return;
   box.hidden = false;
   box.className = 'ocr-box is-fail';
-  box.innerHTML = '<div class="ocr-head"><span>영수증을 자동으로 읽지 못했어요</span></div>' +
-    '<div class="ocr-sub">금액과 날짜는 직접 적어 주세요.</div>';
+  if(isEngineError){
+    box.innerHTML = '<div class="ocr-head"><span>영수증을 자동으로 읽지 못했어요</span></div>' +
+      '<div class="ocr-sub">처음 한 번은 읽기 도구를 내려받아야 해요. 인터넷 연결을 확인하거나 날짜와 금액을 직접 적어 주세요.</div>';
+  } else {
+    box.innerHTML = '<div class="ocr-head"><span>영수증에서 날짜·금액을 찾지 못했어요</span></div>' +
+      '<div class="ocr-sub">사진이 흐리거나 작으면 읽기 어려워요. 날짜와 금액을 직접 적어 주세요.</div>';
+  }
 }
 
-function runReceiptOcr(photo){
-  if(!photo || !photo.dataUrl) return;
-  ocr.busy = false;
-  ocr.done = true;
-  var box = $('#ocrBox');
-  if(!box) return;
-  box.hidden = false;
-  box.className = 'ocr-box';
-  box.innerHTML = '<div class="ocr-head"><span>영수증 사진을 넣었어요</span></div>' +
-    '<div class="ocr-sub">사진은 저장할 때 함께 보관돼요. 금액·날짜·사용 내역은 위 칸에 직접 적어 주세요.</div>';
+/* ---------- Tesseract.js 지연 로드 (필요할 때만 내려받는다) ---------- */
+function ocrLoadScript(){
+  if(window.Tesseract) return Promise.resolve(window.Tesseract);
+  if(ocr.scriptPromise) return ocr.scriptPromise;
+  ocr.scriptPromise = new Promise(function(resolve, reject){
+    var s = document.createElement('script');
+    s.src = new URL('ocr/tesseract.min.js', location.href).href;
+    s.async = true;
+    s.onload = function(){
+      if(window.Tesseract) resolve(window.Tesseract);
+      else { ocr.scriptPromise = null; reject(new Error('ocr script')); }
+    };
+    s.onerror = function(){ ocr.scriptPromise = null; reject(new Error('ocr script')); };
+    document.head.appendChild(s);
+  });
+  return ocr.scriptPromise;
+}
+
+function ocrGetWorker(){
+  if(ocr.worker) return Promise.resolve(ocr.worker);
+  if(ocr.loading) return ocr.loading;
+  ocr.loading = ocrLoadScript().then(function(T){
+    var base = new URL('ocr/', location.href).href;
+    return T.createWorker('kor+eng', 1, {
+      workerPath: base + 'worker.min.js',
+      corePath: base + 'tesseract-core-simd-lstm.wasm.js',
+      langPath: base,
+      gzip: true,
+      logger: function(m){ ocrFetchProgress(m); },
+      errorHandler: function(e){ try { console.warn('ocr', e); } catch(_){} }
+    });
+  }).then(function(w){
+    ocr.worker = w;
+    ocr.loading = null;
+    return w;
+  }).catch(function(err){
+    ocr.loading = null;
+    throw err;
+  });
+  return ocr.loading;
+}
+
+/* ---------- 사진 준비: 밝기용 그레이스케일(또는 컬러) 캔버스 ---------- */
+function ocrLoadImage(photo, file){
+  return new Promise(function(resolve, reject){
+    var objectUrl = file ? URL.createObjectURL(file) : '';
+    var src = objectUrl || (photo && photo.dataUrl) || '';
+    if(!src) return reject(new Error('no image'));
+    var img = new Image();
+    img.onload = function(){
+      resolve({ img: img, revoke: function(){ if(objectUrl){ try { URL.revokeObjectURL(objectUrl); } catch(e){} } } });
+    };
+    img.onerror = function(){
+      if(objectUrl){ try { URL.revokeObjectURL(objectUrl); } catch(e){} }
+      reject(new Error('image'));
+    };
+    img.src = src;
+  });
+}
+
+function ocrPreprocess(img, mode){
+  var natW = img.naturalWidth || img.width;
+  var natH = img.naturalHeight || img.height;
+  if(!natW || !natH) throw new Error('image size');
+  var maxSide = 1500;
+  var scale = Math.min(2.5, maxSide / Math.max(natW, natH));
+  var w = Math.max(1, Math.round(natW * scale));
+  var h = Math.max(1, Math.round(natH * scale));
+  var c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  var ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  if(mode === 'color') return c;
+  try {
+    var data = ctx.getImageData(0, 0, w, h), p = data.data;
+    for(var i = 0, n = p.length; i < n; i += 4){
+      var g = (0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]) | 0;
+      p[i] = p[i + 1] = p[i + 2] = g;
+    }
+    ctx.putImageData(data, 0, 0);
+  } catch(e){ /* 캔버스를 읽을 수 없으면 원본 컬러 그대로 둔다 */ }
+  return c;
+}
+
+function ocrRecognize(worker, canvas, psm){
+  return worker.setParameters({
+    preserve_interword_spaces: '1',
+    tessedit_pageseg_mode: String(psm || 4),
+    user_defined_dpi: '300'
+  }).then(function(){
+    return worker.recognize(canvas);
+  });
+}
+
+/* ---------- OCR 글자 해석 (날짜·금액·상호·결제수단) ---------- */
+function ocrSquash(s){ return String(s || '').replace(/\s+/g, ''); }
+function ocrPad2(n){ n = Number(n); return (n < 10 ? '0' : '') + n; }
+
+function ocrExtractDate(raw){
+  var lines = String(raw || '').split(/\n+/);
+  var map = {};
+  var maxYear = new Date().getFullYear() + 1;
+
+  function add(y, m, d, base, idx, line){
+    y = Number(y); m = Number(m); d = Number(d);
+    if(y < 100) y = 2000 + y;
+    if(!(y >= 2010 && y <= maxYear)) return;
+    if(!(m >= 1 && m <= 12)) return;
+    var dim = new Date(y, m, 0).getDate();
+    if(!(d >= 1 && d <= dim)) return;
+    var key = y + '-' + ocrPad2(m) + '-' + ocrPad2(d);
+    var sq = ocrSquash(line);
+    var bonus = /(일시|날짜|거래일|승인일|매출일|영수일|작성일|발행일|구매일|재출력|일자)/.test(sq) ? 3 : 0;
+    if(!map[key]) map[key] = { score: 0, first: idx };
+    map[key].score += base + bonus;
+    if(idx < map[key].first) map[key].first = idx;
+  }
+
+  lines.forEach(function(line, idx){
+    var l = line, m;
+    // 2026-12-16 / 2026.12.16 / 2026/12/16 / 2026년 12월 16일
+    var re = /(^|[^\d])(20\d{2})\s*([-.\/]|년)\s*(\d{1,2})\s*([-.\/]|월)\s*(\d{1,2})(?=$|[^\d])/g;
+    while((m = re.exec(l))){
+      add(m[2], m[4], m[6], 8, idx, l);
+      if(re.lastIndex === m.index) re.lastIndex++;
+    }
+    // 2026 12-16
+    re = /(^|[^\d])(20\d{2})\s+(\d{1,2})\s*[-.\/]\s*(\d{1,2})(?=$|[^\d])/g;
+    while((m = re.exec(l))){
+      add(m[2], m[3], m[4], 6, idx, l);
+      if(re.lastIndex === m.index) re.lastIndex++;
+    }
+    // 2026-12 16
+    re = /(^|[^\d])(20\d{2})\s*[-.\/]\s*(\d{1,2})\s+(\d{1,2})(?=$|[^\d])/g;
+    while((m = re.exec(l))){
+      add(m[2], m[3], m[4], 5, idx, l);
+      if(re.lastIndex === m.index) re.lastIndex++;
+    }
+    // 2026 12 16
+    re = /(^|[^\d])(20\d{2})\s+(\d{1,2})\s+(\d{1,2})(?=$|[^\d])/g;
+    while((m = re.exec(l))){
+      add(m[2], m[3], m[4], 4, idx, l);
+      if(re.lastIndex === m.index) re.lastIndex++;
+    }
+    // 20261216
+    re = /(^|[^\d])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?=$|[^\d])/g;
+    while((m = re.exec(l))){
+      add(m[2], m[3], m[4], 3, idx, l);
+      if(re.lastIndex === m.index) re.lastIndex++;
+    }
+    // 26.12.16 / 26-12-16
+    re = /(^|[^\d])(\d{2})[.\/-](\d{1,2})[.\/-](\d{1,2})(?=$|[^\d])/g;
+    while((m = re.exec(l))){
+      var yy = Number(m[2]);
+      if(yy >= 15 && yy <= 35) add(2000 + yy, m[3], m[4], 2, idx, l);
+      if(re.lastIndex === m.index) re.lastIndex++;
+    }
+  });
+
+  var best = null;
+  Object.keys(map).forEach(function(k){
+    var c = map[k];
+    if(!best || c.score > best.score || (c.score === best.score && c.first < best.first)){
+      best = { key: k, score: c.score, first: c.first };
+    }
+  });
+  return best ? best.key : '';
+}
+
+var OCR_AMOUNT_LABELS = [
+  { pri: 100, words: ['승인금액','승인금맥','승민금액','승인금애','승인금약','슴민금액','숭인금액','승민금맥','승인금역','승인금력'] },
+  { pri: 100, words: ['결제금액','결재금액','결제금맥','결재금맥','결저금액'] },
+  { pri: 100, words: ['청구금액','청구매액','청구금맥'] },
+  { pri: 98,  words: ['받을금액','받을금맥','바을금액'] },
+  { pri: 98,  words: ['내실금액','내실금맥','낼금액'] },
+  { pri: 98,  words: ['총결제금액','총결재금액'] },
+  { pri: 96,  words: ['합계금액','합게금액','압계금액','함계금액','합계금맥','합계금해','합계금약','합계금역'] },
+  { pri: 90,  words: ['합계','합게','압계','함계','합제'] },
+  { pri: 88,  words: ['총액','총금액','영수금액','금액합계','요금합계'] },
+  { pri: 55,  words: ['판매금액','판매금맥'] }
+];
+var OCR_AMOUNT_EXCLUDE = ['부가세','과세물품가액','공급가액','면세물품가액','봉사료','과세표준','세액','할인금액','할인','거스름','받은금액','투입금액','단가','미수금','외상','선결제','예치금','포인트','적립','부가가치세','에누리'];
+var OCR_AMOUNT_LINE_SKIP = ['사업자','TEL','전화','승인번호','가맹점번호','카드번호','전표번호','일련번호','대표자','주소'];
+var OCR_DIGIT_FIX = { O: '0', o: '0', l: '1', I: '1', i: '1', S: '5', s: '5', Z: '2', z: '2', B: '8', G: '6' };
+
+function ocrFixDigits(tok){
+  return String(tok || '').replace(/[OolIiSsZzBG]/g, function(c){ return OCR_DIGIT_FIX[c] || c; });
+}
+
+function ocrMaskLine(line){
+  var s = String(line || '');
+  s = s.replace(/\d{2,4}\s*[.\/-]\s*\d{1,2}\s*[.\/-]\s*\d{1,2}/g, ' ');
+  s = s.replace(/\d{1,2}\s*:\s*\d{2}(?:\s*:\s*\d{2})?/g, ' ');
+  s = s.replace(/\d{2,4}-\d{3,4}-\d{4}/g, ' ');
+  s = s.replace(/\d{3}-\d{2}-\d{5}/g, ' ');
+  s = s.replace(/\d{4}-\s*[0-9*]{2,4}-\s*[0-9*]{2,4}-\s*[0-9*]{2,4}/g, ' ');
+  return s;
+}
+
+function ocrExtractMoneyTokens(line){
+  var s = ocrMaskLine(line);
+  var out = [];
+  var re = /(^|[^0-9A-Za-z])([0-9OolIiSsZzBG]{1,3}(?:\s?[.,]\s?[0-9OolIiSsZzBG]{3})+|[0-9OolIiSsZzBG]{3,9})(?=$|[^0-9A-Za-z])/g;
+  var m;
+  while((m = re.exec(s))){
+    var pre = m[1] || '';
+    var raw = m[2];
+    if(/^[0-9]{1,2}(?:\s?[.,]\s?[0-9]{1,2})+$/.test(raw)) continue;
+    var tok = ocrFixDigits(raw);
+    var letters = (raw.match(/[A-Za-z]/g) || []).length;
+    if(letters >= 3) continue;
+    if(pre === '/' && /^\d{1,2}\s?[.,]\s?\d{3}$/.test(tok)) tok = '7' + tok;
+    var digits = tok.replace(/[^0-9]/g, '');
+    if(!digits) continue;
+    if(digits.length > 9) continue;
+    var val = Number(digits);
+    if(!(val >= 100 && val <= 20000000)) continue;
+    out.push(val);
+    if(re.lastIndex === m.index) re.lastIndex++;
+  }
+  return out;
+}
+
+function ocrExtractAmount(raw){
+  var lines = String(raw || '').split(/\n+/).map(function(l){ return l.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+  var cand = {};
+  var freq = {};
+  var supply = 0, vat = 0;
+  var maxVal = 0;
+
+  function add(value, score, tag){
+    if(!(value >= 100 && value <= 20000000)) return;
+    if(!cand[value]) cand[value] = { value: value, score: 0, tags: [] };
+    cand[value].score += score;
+    if(tag) cand[value].tags.push(tag);
+  }
+  function isSkipLine(sq){
+    for(var x = 0; x < OCR_AMOUNT_LINE_SKIP.length; x++){
+      if(sq.indexOf(OCR_AMOUNT_LINE_SKIP[x]) !== -1) return true;
+    }
+    return false;
+  }
+  function isExcluded(sq){
+    for(var x = 0; x < OCR_AMOUNT_EXCLUDE.length; x++){
+      if(sq.indexOf(OCR_AMOUNT_EXCLUDE[x]) !== -1) return true;
+    }
+    return false;
+  }
+  function maxOf(arr){ var mx = 0; arr.forEach(function(v){ if(v > mx) mx = v; }); return mx; }
+  function cleanTokens(i){
+    if(i < 0 || i >= lines.length) return [];
+    var sq = ocrSquash(lines[i]);
+    if(isSkipLine(sq) || isExcluded(sq)) return [];
+    return ocrExtractMoneyTokens(lines[i]);
+  }
+  function isSupLine(sq){ return /(과세물품가(액|약)|공급가(액|약))/.test(sq); }
+  function isVatLine(sq){
+    return !isSupLine(sq) && /(부.{0,2}세|부가가치세)/.test(sq) && !/(합계|총|승인|결제|청구|면세)/.test(sq);
+  }
+
+  lines.forEach(function(line, i){
+    var sq = ocrSquash(line);
+    var tokens = ocrExtractMoneyTokens(line);
+    if(!isSkipLine(sq)){
+      tokens.forEach(function(v){ freq[v] = (freq[v] || 0) + 1; if(v > maxVal) maxVal = v; });
+    }
+
+    if(isSupLine(sq) && tokens.length){ var s1 = maxOf(tokens); if(s1 > supply) supply = s1; }
+    if(isVatLine(sq) && tokens.length){ var v1 = maxOf(tokens); if(v1 > vat) vat = v1; }
+
+    if(isSkipLine(sq) || isExcluded(sq)) return;
+
+    var bestLabel = null;
+    for(var a = 0; a < OCR_AMOUNT_LABELS.length; a++){
+      var L = OCR_AMOUNT_LABELS[a];
+      if(bestLabel && L.pri <= bestLabel.pri) continue;
+      for(var w = 0; w < L.words.length; w++){
+        if(sq.indexOf(L.words[w]) !== -1){ bestLabel = L; break; }
+      }
+    }
+    if(bestLabel){
+      if(tokens.length){
+        add(maxOf(tokens), bestLabel.pri + 15, 'label');
+      } else {
+        var near = [];
+        var p1 = cleanTokens(i - 1), p2 = cleanTokens(i + 1);
+        if(p1.length) near.push(maxOf(p1));
+        if(p2.length) near.push(maxOf(p2));
+        if(near.length) add(Math.max.apply(null, near), bestLabel.pri + 4, 'nearlabel');
+      }
+      return;
+    }
+    if(tokens.length && i + 1 < lines.length && isSupLine(ocrSquash(lines[i + 1]))){
+      add(maxOf(tokens), 55, 'before-supply');
+    }
+  });
+
+  Object.keys(freq).forEach(function(k){
+    var v = Number(k), c = freq[k];
+    if(c >= 2) add(v, Math.min(c, 4) * 4, 'repeat');
+  });
+
+  if(supply > 0 && vat > 0 && supply > vat){
+    var sum = supply + vat;
+    if(sum <= 20000000) add(sum, 95, 'taxsum');
+  }
+  if(maxVal > 0 && freq[maxVal] >= 2) add(maxVal, 8, 'max');
+
+  var best = null;
+  Object.keys(cand).forEach(function(k){
+    var c = cand[k];
+    if(!best || c.score > best.score || (c.score === best.score && c.value > best.value)) best = c;
+  });
+  if(!best) return { amount: 0, conf: '', score: 0, tags: [] };
+  return {
+    amount: best.value,
+    conf: (best.score >= 95 || best.tags.indexOf('taxsum') !== -1) ? 'high' : (best.score >= 45 ? 'medium' : 'low'),
+    score: best.score,
+    tags: best.tags
+  };
+}
+
+function ocrExtractTitle(raw){
+  var lines = String(raw || '').split(/\n+/).map(function(l){ return l.trim(); }).filter(Boolean);
+  var skipRe = /(영수증|신용승인|승인정보|고객용|매출전표|전자전표|가맹점|사업자|대표자|주소|전화|TEL|카드|일시불|할부|합계|금액|상품명|수량|번호|계산서|재출력|간이|매출|일자|날짜|포인트|적립|승인|결제|판매|부가세|가세|과세|세액|거스름|받은|현금|영수|품명|단가|비고|월일|No|NO)/i;
+  var addrRe = /(특별시|광역시|경기도|화성시|경기 |서울 |인천 |부산 |대구 |광주 |대전 |울산 |세종 |충북|충남|전북|전남|경북|경남|강원|제주|[가-힣]읍 |[가-힣]면 |[가-힣]동 |[가-힣]로|번길|아파트|빌딩|층)/;
+  for(var i = 0; i < lines.length && i < 8; i++){
+    var l = lines[i].replace(/[\[\]\(\)\{\}<>]/g, ' ').replace(/\s+/g, ' ').trim();
+    if(!l) continue;
+    if(/\d/.test(l)) continue;
+    var sq = ocrSquash(l);
+    if(skipRe.test(sq)) continue;
+    if(addrRe.test(l) || /^(경기|서울|인천|부산|대구|광주|대전|울산|세종|충북|충남|전북|전남|경북|경남|강원|제주)/.test(l)) continue;
+    if(/[A-Za-z]/.test(l)) continue;
+    var han = (l.match(/[\uAC00-\uD7A3]/g) || []).length;
+    if(han < 3 || han > 20) continue;
+    var bad = (l.match(/[^\uAC00-\uD7A3\s().,&~\-]/g) || []).length;
+    if(bad > 0) continue;
+    var words = l.split(/\s+/).filter(Boolean);
+    var shortWord = false;
+    for(var w = 0; w < words.length; w++){
+      if(words[w].replace(/[().,&~\-]/g, '').length < 2){ shortWord = true; break; }
+    }
+    if(shortWord) continue;
+    return l;
+  }
+  return '';
+}
+
+function ocrExtractPay(raw){
+  var s = ocrSquash(raw);
+  if(/(체크카드|체크승인|체크결제)/.test(s)) return '체크카드';
+  if(/(계좌이체|계좌송금)/.test(s)) return '계좌이체';
+  if(/(신용카드|신용승인|신용승민|일시불|할부|카드종류|카드중류)/.test(s)) return '신용카드';
+  if(/(현금영수증|현금승인|현금결제)/.test(s)) return '현금';
+  return '';
+}
+
+function parseReceiptText(raw){
+  var d = ocrExtractDate(raw);
+  var a = ocrExtractAmount(raw);
+  var t = ocrExtractTitle(raw);
+  var p = ocrExtractPay(raw);
+  return { date: d, amount: a.amount, amount_conf: a.conf, amount_score: a.score, title: t, pay_method: p };
+}
+
+function ocrMergeParsed(a, b){
+  a = a || {}; b = b || {};
+  var rank = { high: 2, medium: 1, low: 0 };
+  var out = {
+    date: a.date || b.date || '',
+    title: a.title || b.title || '',
+    pay_method: a.pay_method || b.pay_method || ''
+  };
+  var useA = a.amount && (!b.amount || (rank[a.amount_conf] || 0) >= (rank[b.amount_conf] || 0));
+  out.amount = useA ? a.amount : (b.amount || a.amount || 0);
+  out.amount_conf = useA ? a.amount_conf : b.amount_conf;
+  return out;
+}
+
+function ocrApplyResult(f){
+  var chips = [], applied = [];
+  if(f.amount && f.amount >= 100){
+    setAmountField(f.amount);
+    ocrFlash($('#fAmount'));
+    applied.push('금액');
+    chips.push(ocrChip('금액', won(f.amount) + '원'));
+  }
+  if(f.date){
+    $('#fDate').value = f.date;
+    ocrFlash($('#fDate'));
+    applied.push('날짜');
+    chips.push(ocrChip('날짜', f.date));
+  }
+  if(f.title && !$('#fTitle').value.trim()){
+    $('#fTitle').value = f.title;
+    ocrFlash($('#fTitle'));
+    applied.push('사용 내역');
+    chips.push(ocrChip('상호', f.title));
+  }
+  if(f.pay_method && PAYS.indexOf(f.pay_method) !== -1){
+    renderPayChips(f.pay_method);
+    ocrFlash($('#payChips .cchip[aria-pressed="true"]'));
+    applied.push('결제수단');
+    chips.push(ocrChip('결제', f.pay_method));
+  }
+  ocrShowResult(chips, applied);
+  if(applied.length){
+    ocr.done = true;
+    sfx('pop');
+    toast('영수증에서 날짜·금액을 채웠어요! 맞는지 확인해 주세요');
+  } else {
+    ocr.done = false;
+  }
+}
+
+function runReceiptOcr(photo, file){
+  if(ocr.busy || !photo || !photo.dataUrl) return;
+  ocr.busy = true;
+  ocr.done = false;
+  var tok = ++ocr.token;
+  ocrShowBusy();
+  var imgInfo = null;
+  ocrLoadImage(photo, file).then(function(info){
+    imgInfo = info;
+    if(tok !== ocr.token) return null;
+    return ocrGetWorker().then(function(worker){
+      if(tok !== ocr.token) return null;
+      // 1차: 그레이스케일 + 반듯한 영수증용 자동 줄 모드(PSM 4)
+      var c1 = ocrPreprocess(imgInfo.img, 'gray');
+      return ocrRecognize(worker, c1, 4).then(function(res){
+        if(tok !== ocr.token) return null;
+        var p1 = parseReceiptText(res && res.data ? res.data.text : '');
+        if(p1.date && p1.amount) return p1;
+        // 날짜나 금액을 못 찾았을 때만 컬러 원본으로 한 번 더 읽어 본다
+        var c2 = ocrPreprocess(imgInfo.img, 'color');
+        return ocrRecognize(worker, c2, 4).then(function(res2){
+          if(tok !== ocr.token) return null;
+          return ocrMergeParsed(p1, parseReceiptText(res2 && res2.data ? res2.data.text : ''));
+        });
+      });
+    });
+  }).then(function(parsed){
+    if(imgInfo && imgInfo.revoke) imgInfo.revoke();
+    if(tok !== ocr.token) return;
+    ocr.busy = false;
+    if(!parsed){ ocr.done = false; ocrShowFail(false); return; }
+    ocrApplyResult(parsed);
+    if(!ocr.done && !(parsed.date || parsed.amount || parsed.title || parsed.pay_method)) ocrShowResult([], []);
+  }).catch(function(){
+    if(imgInfo && imgInfo.revoke) imgInfo.revoke();
+    if(tok !== ocr.token) return;
+    ocr.busy = false;
+    ocr.done = false;
+    ocrShowFail(true);
+  });
 }
 
 function openExpense(id){
