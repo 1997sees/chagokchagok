@@ -3038,6 +3038,54 @@ body{background-image:none; background-color:var(--paper)}
 .cheer-bird img,.sum-bird img{display:block; width:100%; height:100%; object-fit:contain}
 .empty-face{display:block; object-fit:contain}
 
+/* ---------------------------------------------------------------- 건별 청구 완료 체크 */
+.exp-card{
+  border-radius:16px; border:1px solid var(--line); background:var(--card);
+  box-shadow:var(--shadow-soft); overflow:hidden;
+  transition:background .15s, border-color .15s;
+}
+.exp-card[data-claimed="1"]{
+  border-color:color-mix(in srgb, var(--ok) 34%, var(--line));
+  background:color-mix(in srgb, var(--ok-soft) 46%, var(--card));
+}
+.exp-card .item{
+  display:grid; grid-template-columns:50px minmax(0,1fr) auto; gap:11px; align-items:center;
+  width:100%; text-align:left; padding:11px 11px 9px; border:0; border-radius:0;
+  background:transparent; box-shadow:none;
+}
+.exp-card .item:active{transform:none; background:var(--card-2)}
+.exp-card[data-claimed="1"] .item-title{color:var(--ink-2)}
+.claim-toggle{
+  display:flex; align-items:center; gap:8px; width:100%; min-height:46px; padding:8px 12px 9px;
+  border-top:1px dashed var(--line); background:transparent; text-align:left;
+  transition:background .15s;
+}
+.claim-toggle:active{background:var(--card-2)}
+.claim-toggle .claim-box{
+  flex:none; width:22px; height:22px; border-radius:8px 9px 8px 9px;
+  border:1.8px solid var(--line-strong); background:var(--card); color:#fff;
+  display:grid; place-items:center; transition:background .16s, border-color .16s, transform .12s;
+}
+.claim-toggle .claim-box svg{width:13px; height:13px; opacity:0; transition:opacity .14s}
+.claim-toggle .claim-label{font-family:var(--sans); font-size:12.5px; font-weight:700; color:var(--ink-2); letter-spacing:-.01em}
+.claim-toggle .claim-hint{margin-left:auto; font-family:var(--sans); font-size:10.5px; color:var(--muted)}
+.claim-toggle[aria-checked="true"]{background:color-mix(in srgb, var(--ok-soft) 62%, transparent)}
+.claim-toggle[aria-checked="true"] .claim-box{background:var(--ok); border-color:var(--ok)}
+.claim-toggle[aria-checked="true"] .claim-box svg{opacity:1}
+.claim-toggle[aria-checked="true"] .claim-label,
+.claim-toggle[aria-checked="true"] .claim-hint{color:#4F8C72}
+@media (prefers-color-scheme: dark){
+  .claim-toggle[aria-checked="true"] .claim-label,
+  .claim-toggle[aria-checked="true"] .claim-hint{color:#9BD2BA}
+}
+.claim-toggle:disabled{opacity:.6}
+.status-pill[data-partial="1"]{background:var(--ok-soft); border-color:transparent; color:#4F8C72}
+.status-pill[data-partial="1"] .seal .on-claim{display:block}
+.status-pill[data-partial="1"] .seal .on-draft{display:none}
+@media (prefers-color-scheme: dark){
+  .status-pill[data-partial="1"]{color:#9BD2BA}
+}
+
 </style>
 </head>
 <body>
@@ -4048,6 +4096,37 @@ bibleApply(boot.bible_progress);
 function monthInfo(ym){
   return S.months[ym] || { status:'draft', memo:'', claimed_at:'' };
 }
+/* 건별 청구 완료 표시 — 지출의 memo 끝에 [청구완료:YYYY-MM-DD] 표식을 넣어
+   구글 시트에 그대로 보존한다(updateExpense 가 memo 를 저장하므로 재배포 불필요).
+   화면에 보여 줄 때는 표식을 떼고 사용자가 적은 메모만 보여 준다. */
+var CLAIM_TOKEN_RE = /\[청구완료(?::(\d{4}-\d{2}-\d{2}))?\]/;
+function claimTokenOf(e){
+  var m = CLAIM_TOKEN_RE.exec(String((e && e.memo) || ''));
+  return m ? (m[1] || '1') : '';
+}
+function expenseMemoText(e){
+  return String((e && e.memo) || '').replace(CLAIM_TOKEN_RE, '').replace(/\s+$/, '');
+}
+function memoWithClaim(memo, claimDate){
+  var clean = String(memo || '').replace(CLAIM_TOKEN_RE, '').replace(/\s+$/, '');
+  if(!claimDate) return clean;
+  var tok = '[청구완료:' + claimDate + ']';
+  var room = 500 - tok.length - 1;
+  if(clean.length > room) clean = clean.slice(0, Math.max(0, room));
+  return clean ? (clean + '\n' + tok) : tok;
+}
+function isExpenseClaimed(e){
+  if(!e) return false;
+  if(claimTokenOf(e)) return true;
+  // 예전 월 단위 '청구 완료': 청구 시각 이후에 새로 넣은 내역은 미청구로 본다
+  var mi = monthInfo(monthOf(e.date));
+  if(mi.status !== 'claimed') return false;
+  if(mi.claimed_at && e.created_at && String(e.created_at) > String(mi.claimed_at)) return false;
+  return true;
+}
+function allClaimedOf(list){
+  return list.length > 0 && list.every(isExpenseClaimed);
+}
 function expensesOf(ym){
   return sortExpenses(S.expenses.filter(function(e){ return monthOf(e.date) === ym; }));
 }
@@ -4100,9 +4179,21 @@ var cacheLoaded = false;
 try { cacheLoaded = !!localStorage.getItem(CACHE_KEY); } catch(e){}
 var refreshedFailShown = false;
 var refreshTimer = null;
+var lastLoadData = null;
 
 function saveLoadCache(d){
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch(e){}
+}
+/* 쓰기 직후 로컬 캐시의 일부만 바로 바꿔 둔다(새로고침해도 방금 표시가 유지되도록) */
+function cachePatch(patch){
+  if(!lastLoadData){
+    try { lastLoadData = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch(e){ lastLoadData = null; }
+  }
+  if(!lastLoadData || typeof lastLoadData !== 'object') lastLoadData = {};
+  if(patch && typeof patch === 'object'){
+    for(var k in patch){ if(Object.prototype.hasOwnProperty.call(patch, k)) lastLoadData[k] = patch[k]; }
+  }
+  saveLoadCache(lastLoadData);
 }
 function scheduleRefresh(){
   clearTimeout(refreshTimer);
@@ -4138,7 +4229,13 @@ function apiNameOf(method, path, body){
     else { out.name = 'updateExpense'; out.payload = mergeId(rest, body); }
     return out;
   }
-  if(p.indexOf('api/months/') === 0){ out.name = 'updateMonth'; out.payload = mergeId(p.slice('api/months/'.length), body); return out; }
+  if(p.indexOf('api/months/') === 0){
+    var ymp = p.slice('api/months/'.length);
+    out.name = 'updateMonth';
+    out.payload = mergeId(ymp, body);
+    out.payload.ym = ymp;   // Apps Script updateMonth 는 ym 필드를 읽는다
+    return out;
+  }
   if(p === 'api/todos'){ out.name = 'createTodo'; out.payload = body || {}; return out; }
   if(p.indexOf('api/todos/') === 0){
     var tid = p.slice('api/todos/'.length);
@@ -4242,6 +4339,7 @@ function refresh(){
       if(Array.isArray(d.shepherding_people)) S.shepherdPeople = d.shepherding_people;
       if(Array.isArray(d.shepherding_schedules)) S.shepherdSchedules = d.shepherding_schedules;
       if(Array.isArray(d.diary_entries)) S.diary = d.diary_entries;
+      lastLoadData = d;
       saveLoadCache(d);
       cacheLoaded = true;
       render();
@@ -4416,10 +4514,14 @@ function renderSummary(){
   if($('#mUnbilled')) $('#mUnbilled').textContent = '₩' + won(unbTotal);
 
   var info = monthInfo(S.month);
-  var claimed = info.status === 'claimed';
+  var doneCount = 0;
+  list.forEach(function(e){ if(isExpenseClaimed(e)) doneCount += 1; });
+  var claimed = list.length ? (doneCount === list.length) : (info.status === 'claimed');
   var pill = $('#statusBtn');
   pill.dataset.status = claimed ? 'claimed' : 'draft';
-  $('#statusText').textContent = claimed ? '청구 완료' : '청구 전';
+  pill.dataset.partial = (!claimed && doneCount > 0) ? '1' : '0';
+  $('#statusText').textContent = claimed ? '청구 완료' : (doneCount > 0 ? ('청구 완료 ' + doneCount + '/' + list.length) : '청구 전');
+  pill.setAttribute('aria-label', claimed ? '이 달 청구 전으로 되돌리기' : '이 달 내역 모두 청구 완료로 표시');
   $('#stamp').classList.toggle('on', claimed);
 
   var memo = $('#memo');
@@ -4591,26 +4693,122 @@ function renderList(){
     if(e.pay_method) sub.push(esc(e.pay_method));
     if(hasR) sub.push('사진 ' + e.receipts.length + '장');
     else sub.push('<span class="no">영수증 없음</span>');
-    var settled = monthInfo(monthOf(e.date)).status === 'claimed';
+    var claimed = isExpenseClaimed(e);
+    var cdate = claimTokenOf(e);
+    var chint = (claimed && cdate && cdate.indexOf('-') > 0) ? (shortDate(cdate) + ' 청구') : '';
     return '' +
+      '<div class="exp-card" data-id="' + e.id + '" data-claimed="' + (claimed ? '1' : '0') + '">' +
       '<button class="item" data-id="' + e.id + '">' +
         thumb +
         '<div class="item-main">' +
           '<div class="item-top">' +
             '<span class="badge" data-tone="' + toneOf(e.category) + '">' + esc(e.category) + '</span>' +
             '<span class="item-date">' + shortDate(e.date) + '</span>' +
-            '<span class="claim-badge" data-state="' + (settled ? 'claimed' : 'draft') + '">' + (settled ? '정산 완료' : '미청구') + '</span>' +
           '</div>' +
           '<div class="item-title">' + esc(e.title) + '</div>' +
           '<div class="item-sub">' + sub.join(' · ') + '</div>' +
         '</div>' +
         '<div class="item-amt">' + won(e.amount) + '<small>원</small></div>' +
-      '</button>';
+      '</button>' +
+      '<button class="claim-toggle" type="button" role="checkbox" aria-checked="' + (claimed ? 'true' : 'false') + '" data-claim="' + e.id + '" aria-label="' + esc(e.title) + ' 청구 완료">' +
+        '<span class="claim-box" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5.4 12.6l4.2 4.2L18.8 7.2" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
+        '<span class="claim-label">' + (claimed ? '청구 완료' : '청구 전') + '</span>' +
+        (chint ? '<span class="claim-hint">' + esc(chint) + '</span>' : '') +
+      '</button>' +
+      '</div>';
   });
   host.innerHTML = html.join('');
   hydrateReceiptImgs(host);
   Array.prototype.forEach.call(host.querySelectorAll('.item'), function(btn){
     btn.addEventListener('click', function(){ sfx('tap'); openExpense(btn.dataset.id); });
+  });
+  Array.prototype.forEach.call(host.querySelectorAll('[data-claim]'), function(btn){
+    btn.addEventListener('click', function(ev){
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleExpenseClaim(btn.dataset.claim, btn);
+    });
+  });
+}
+
+/* --------------------------------------------------------------- 건별 청구 체크 */
+function patchExpenseMemo(exp, memo){
+  return api('PATCH', 'api/expenses/' + exp.id, { memo: memo }).then(function(res){
+    var fresh = res && res.expense;
+    if(fresh){
+      for(var i = 0; i < S.expenses.length; i++){
+        if(S.expenses[i].id === fresh.id){ S.expenses[i] = fresh; break; }
+      }
+      S.expenses = sortExpenses(S.expenses);
+      return fresh;
+    }
+    return exp;
+  });
+}
+function setMonthStatus(ym, status){
+  return api('POST', 'api/months/' + ym, { status: status }).then(function(res){
+    if(res && res.month) S.months[ym] = res.month;
+    return res && res.month;
+  });
+}
+function cacheExpenseState(){
+  if(typeof cachePatch === 'function') cachePatch({ expenses: S.expenses, months: S.months });
+}
+function syncMonthClaimState(ym){
+  var list = expensesOf(ym);
+  if(!list.length) return Promise.resolve();
+  var want = allClaimedOf(list) ? 'claimed' : 'draft';
+  var mi = monthInfo(ym);
+  if(mi.status === want){
+    if(want === 'claimed' && !mi.claimed_at) return setMonthStatus(ym, 'claimed');
+    return Promise.resolve();
+  }
+  return setMonthStatus(ym, want);
+}
+function toggleExpenseClaim(id, btn){
+  var e = findExpense(id);
+  if(!e || (btn && btn.dataset.busy === '1')) return;
+  var ym = monthOf(e.date);
+  var turnOn = !isExpenseClaimed(e);
+  if(btn) btn.dataset.busy = '1';
+  // 예전 월 단위 '청구 완료' 달이면 나머지 내역을 먼저 건별 표식으로 옮겨 둔다
+  var wasMonthClaimed = monthInfo(ym).status === 'claimed';
+  var others = [];
+  if(wasMonthClaimed){
+    expensesOf(ym).forEach(function(x){
+      if(x.id !== id && isExpenseClaimed(x) && !claimTokenOf(x)) others.push(x);
+    });
+  }
+  var chain = Promise.resolve();
+  others.forEach(function(x){
+    chain = chain.then(function(){
+      return patchExpenseMemo(x, memoWithClaim(x.memo, claimTokenOf(x) || todayISO()));
+    });
+  });
+  chain.then(function(){
+    return patchExpenseMemo(e, memoWithClaim(e.memo, turnOn ? todayISO() : ''));
+  }).then(function(){
+    // 월 표시를 먼저 내려야 방금 푼 내역이 예전 월 단위 완료로 다시 보이지 않는다
+    if(wasMonthClaimed && monthInfo(ym).status === 'claimed') return setMonthStatus(ym, 'draft');
+  }).then(function(){
+    return syncMonthClaimState(ym);
+  }).then(function(){
+    cacheExpenseState();
+    renderSummary();
+    renderList();
+    renderHome();
+    if(turnOn){
+      sfx('pop');
+      var box = document.querySelector('[data-claim="' + id + '"] .claim-box');
+      if(box) heartsAt(box, 'star');
+    } else {
+      sfx('tap');
+    }
+    toast(turnOn ? '청구 완료로 표시했어요.' : '청구 전으로 되돌렸어요.');
+  }).catch(function(err){
+    toast(err.message || '청구 표시를 바꾸지 못했어요.');
+  }).then(function(){
+    if(btn) delete btn.dataset.busy;
   });
 }
 
@@ -4633,21 +4831,45 @@ $('#monthLabel').addEventListener('click', function(){
 /* --------------------------------------------------------------- status + memo */
 $('#statusBtn').addEventListener('click', function(){
   var ym = S.month;
-  var cur = monthInfo(ym).status === 'claimed' ? 'draft' : 'claimed';
+  var list = expensesOf(ym);
   var btn = this;
+  if(btn.disabled) return;
   btn.disabled = true;
-  api('POST', 'api/months/' + ym, { status: cur }).then(function(res){
-    S.months[ym] = res.month;
+  if(!list.length){
+    var cur0 = monthInfo(ym).status === 'claimed' ? 'draft' : 'claimed';
+    setMonthStatus(ym, cur0).then(function(){
+      cacheExpenseState();
+      renderSummary(); renderList(); renderHome();
+      sfx(cur0 === 'claimed' ? 'pop' : 'tap');
+      toast(cur0 === 'claimed' ? '청구 완료로 표시했어요.' : '청구 전으로 되돌렸어요.');
+    }).catch(function(err){
+      toast(err.message || '상태를 바꾸지 못했어요.');
+    }).then(function(){ btn.disabled = false; });
+    return;
+  }
+  var target = !allClaimedOf(list);   // true → 이 달 전체 청구 완료로
+  var chain = Promise.resolve();
+  list.forEach(function(x){
+    if(target){
+      if(!claimTokenOf(x)) chain = chain.then(function(){ return patchExpenseMemo(x, memoWithClaim(x.memo, todayISO())); });
+    } else {
+      if(claimTokenOf(x)) chain = chain.then(function(){ return patchExpenseMemo(x, memoWithClaim(x.memo, '')); });
+    }
+  });
+  chain.then(function(){
+    return setMonthStatus(ym, target ? 'claimed' : 'draft');
+  }).then(function(){
+    cacheExpenseState();
     renderSummary();
     renderList();
     renderHome();
-    if(cur === 'claimed'){
+    if(target){
       sfx('pop');
       heartsAt($('#stamp'), 'star');
     } else {
       sfx('tap');
     }
-    toast(cur === 'claimed' ? '청구 완료로 표시했어요.' : '청구 전으로 되돌렸어요.');
+    toast(target ? ('이 달 내역 ' + list.length + '건을 모두 청구 완료로 표시했어요.') : '이 달 청구 체크를 모두 풀었어요.');
   }).catch(function(err){
     toast(err.message || '상태를 바꾸지 못했어요.');
   }).then(function(){ btn.disabled = false; });
@@ -5115,7 +5337,7 @@ function openExpense(id){
     $('#fDate').value = e.date;
     setAmountField(e.amount);
     $('#fTitle').value = e.title || '';
-    $('#fMemo').value = e.memo || '';
+    $('#fMemo').value = expenseMemoText(e);
     renderCatChips(e.category);
     renderPayChips(e.pay_method || '');
   } else {
@@ -5147,6 +5369,12 @@ $('#saveBtn').addEventListener('click', function(){
   if(!title){ $('#fTitle').focus(); toast('사용 내역을 적어 주세요.'); return; }
   if(!amount){ $('#fAmount').focus(); toast('금액을 적어 주세요.'); return; }
 
+  if(editId){
+    // 수정할 때도 건별 청구 완료 표식은 조용히 보존한다
+    var curExp = findExpense(editId);
+    var curTok = claimTokenOf(curExp);
+    memo = curTok ? memoWithClaim(memo, curTok === '1' ? todayISO() : curTok) : memoWithClaim(memo, '');
+  }
   var payload = { date: date, title: title, amount: amount, category: cat, pay_method: pay, memo: memo };
   var btn = $('#saveBtn');
   btn.disabled = true;
@@ -5489,7 +5717,7 @@ function buildBillHTML(list, images){
   var ym = S.month;
   var total = list.reduce(function(a, e){ return a + (Number(e.amount) || 0); }, 0);
   var info = monthInfo(ym);
-  var claimed = info.status === 'claimed';
+  var claimed = list.length ? allClaimedOf(list) : (info.status === 'claimed');
   var withR = list.filter(function(e){ return e.receipts && e.receipts.length; }).length;
 
   var rows = list.map(function(e){
@@ -6910,10 +7138,10 @@ var MON_EN = ['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST',
 var DAY_EN = ['SUNDAY','MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY'];
 var DAY_FULL_KO = ['일요일','월요일','화요일','수요일','목요일','금요일','토요일'];
 
-/* 청구 전(미청구) 내역 — 달이 청구 완료로 표시되지 않은 지출 */
+/* 청구 전(미청구) 내역 — 건별로 청구 완료 체크가 되지 않은 지출 */
 function unbilledExpenses(){
   return S.expenses.filter(function(e){
-    return monthInfo(monthOf(e.date)).status !== 'claimed';
+    return !isExpenseClaimed(e);
   });
 }
 function openTodoCount(){
